@@ -1028,11 +1028,12 @@ class IbisFeedbackAdaptor : public QObject {
 public:
     // explicitColorSet: --ibis-team-color was given, so the colour is known up
     // front and the referee (if also enabled) may only correct it later.
-    IbisFeedbackAdaptor(const QHostAddress& addr, quint16 portBase, bool useReferee,
-                        bool explicitColorSet, bool explicitIsBlue)
+    IbisFeedbackAdaptor(const QHostAddress& addr, quint16 portBase, IbisFeedbackFormat format,
+                        bool useReferee, bool explicitColorSet, bool explicitIsBlue)
         : m_sender(new PacketSenderThread())
         , m_addr(addr)
         , m_portBase(portBase)
+        , m_format(format)
         , m_ibisIsBlue(explicitColorSet ? explicitIsBlue : true)
         , m_refereeResolved(explicitColorSet || !useReferee)
     {}
@@ -1094,15 +1095,10 @@ public slots:
             uint8_t buffer[IBIS_FEEDBACK_SIZE];
             ibisBuildFeedbackPacket(
                 buffer,
-                // Byte 3 echoes the AI command check counter on real hardware.
-                // This adaptor does not see the command stream, so it sends a
-                // free-running counter instead -- still usable for staleness
-                // detection, but it does not correlate with a specific command.
-                m_counters[id]++,
-                m_txCycles[id]++,
+                m_format,
+                m_feedbackCounters[id],
                 vis.orientation_rad,
                 m_robotCache[id].ball_detected,
-                0, // kick_status not tracked in ER-Force simulator
                 vis.x_mm / 1000.0f,
                 vis.y_mm / 1000.0f,
                 m_robotCache[id].vel_x,
@@ -1165,13 +1161,13 @@ private:
     // m_vision[0] = blue, m_vision[1] = yellow
     IbisVisionState m_vision[2][kMaxRobots] = {};
     RobotCache      m_robotCache[kMaxRobots] = {};
-    uint8_t         m_counters[kMaxRobots]  = {};
-    uint8_t         m_txCycles[kMaxRobots]  = {};
+    IbisFeedbackCounters m_feedbackCounters[kMaxRobots] = {};
     int             m_waitLogCount          = 0;
 
     PacketSenderThread* m_sender;
     QHostAddress        m_addr;
     quint16             m_portBase;
+    IbisFeedbackFormat  m_format;
     bool                m_ibisIsBlue;
     bool                m_refereeResolved;
 };
@@ -1226,6 +1222,8 @@ int main(int argc, char* argv[])
     QCommandLineOption ibisPortOpt("ibis-port", "ibis command receiver UDP port", "port", QString::number(IBIS_DEFAULT_PORT));
     QCommandLineOption ibisFeedbackAddrOpt("ibis-feedback-addr", "ibis feedback destination address", "addr", "127.0.0.1");
     QCommandLineOption ibisFeedbackPortBaseOpt("ibis-feedback-port-base", "ibis feedback base port (robotId is added)", "port", QString::number(IBIS_FEEDBACK_PORT_BASE));
+    QCommandLineOption ibisFeedbackFormatOpt("ibis-feedback-format",
+        "ibis feedback wire format: common or legacy", "format", IBIS_DEFAULT_FEEDBACK_FORMAT_NAME);
     QCommandLineOption ibisFeedbackTeamNameOpt("ibis-feedback-team-name", "Team name to look up in Game Controller for color detection", "name", "ibis");
     QCommandLineOption ibisUseRefereeOpt("ibis-use-referee", "Use Game Controller referee to auto-detect ibis team color");
     QCommandLineOption ibisTeamColorOpt("ibis-team-color", "Set the ibis team color explicitly (blue|yellow), instead of detecting it from the Game Controller", "color", "");
@@ -1235,6 +1233,7 @@ int main(int argc, char* argv[])
     parser.addOption(ibisPortOpt);
     parser.addOption(ibisFeedbackAddrOpt);
     parser.addOption(ibisFeedbackPortBaseOpt);
+    parser.addOption(ibisFeedbackFormatOpt);
     parser.addOption(ibisFeedbackTeamNameOpt);
     parser.addOption(ibisUseRefereeOpt);
     parser.addOption(ibisTeamColorOpt);
@@ -1243,6 +1242,14 @@ int main(int argc, char* argv[])
     parser.addOption(ibisRefereePortOpt);
 
     parser.process(app);
+
+    const std::string feedbackFormatName = parser.value(ibisFeedbackFormatOpt).toStdString();
+    const auto feedbackFormat = ibisParseFeedbackFormat(feedbackFormatName);
+    if (!feedbackFormat) {
+        log(stderr, "ibis: invalid --ibis-feedback-format '%s'; expected common or legacy\n",
+            feedbackFormatName.c_str());
+        return EXIT_FAILURE;
+    }
 
     auto* desc = sslsim::RobotSpecs::descriptor();
     int real_fields = desc->field_count();
@@ -1356,8 +1363,8 @@ int main(int argc, char* argv[])
 
         auto* ibisCmd = new IbisCommandAdaptor(cmdPort, &timer, accSpeedup, accBrake,
                                                useReferee, explicitColorSet, explicitIsBlue);
-        auto* ibisFb  = new IbisFeedbackAdaptor(fbAddr, fbPortBase, useReferee,
-                                               explicitColorSet, explicitIsBlue);
+        auto* ibisFb  = new IbisFeedbackAdaptor(fbAddr, fbPortBase, *feedbackFormat,
+                                               useReferee, explicitColorSet, explicitIsBlue);
 
         // IbisCommandAdaptor receives vision data to cache robot positions/orientations
         QObject::connect(&sim, &SimProxy::gotPacket,
@@ -1389,9 +1396,9 @@ int main(int argc, char* argv[])
         ibisFb->moveToThread(&rcv_thread);
 
         log(stdout, "ibis: command receiver on UDP port %d\n", cmdPort);
-        log(stdout, "ibis: feedback sender to %s base port %d synchronized to simulator loop (125 Hz)\n",
+        log(stdout, "ibis: feedback sender to %s base port %d synchronized to simulator loop (125 Hz), format %s\n",
             parser.value(ibisFeedbackAddrOpt).toStdString().c_str(),
-            static_cast<int>(fbPortBase));
+            static_cast<int>(fbPortBase), feedbackFormatName.c_str());
     }
 
     rcv_thread.start();

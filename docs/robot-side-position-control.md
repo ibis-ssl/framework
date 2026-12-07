@@ -220,8 +220,13 @@ unicast 受け（`127.0.0.1:port` bind）の同居を実測した結果:
 
 完全に分離され、取り違えも取り合いも起きない。
 
-simulator-cli の `--ibis-feedback-addr` の既定値が `127.0.0.1` なので、
-feedback 関連のオプション指定は不要である。
+simulator-cli の `--ibis-feedback-addr` の既定値は `127.0.0.1`。
+新版の simulator-cli と cm4_sim を組み合わせる場合、共通形式が両側の既定値である。
+新版の simulator-cli を旧版の cm4_sim に接続する場合は、送信側に
+`--ibis-feedback-format legacy` を指定する。旧版の simulator-cli を新版の
+cm4_sim に接続する場合は、受信側に `--simulator-feedback-format legacy` を指定する。
+旧版の cm4_sim が旧形式をそのまま再配信する場合、共通形式を要求する Crane との
+互換性は保証されない。
 
 vision の出力先ポート・アドレスを変えるオプションは無い（`ibis` ブランチ時点）。
 `simulator-cli` は vision を **10020 番**でマルチキャストする（通常の 10006 ではなく、
