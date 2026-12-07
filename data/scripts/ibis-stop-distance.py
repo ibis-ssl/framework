@@ -90,6 +90,7 @@ def measure(binary, kind, team, port):
     proc = subprocess.Popen(
         [str(binary), "-g", "2020B", "--realism", "None", "--localhost",
          "--ibis-port", str(port), "--ibis-feedback-port-base", str(feedback_port),
+         "--ibis-feedback-format", "legacy",
          "--ibis-team-color", team],
         stdout=log, stderr=subprocess.STDOUT)
     try:

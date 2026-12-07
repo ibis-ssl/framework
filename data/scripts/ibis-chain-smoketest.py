@@ -98,6 +98,7 @@ class Simulator:
             str(binary), "-g", "2020B", "--realism", "None", "--localhost",
             "--ibis-port", str(IBIS_PORT),
             "--ibis-feedback-port-base", str(FEEDBACK_BASE),
+            "--ibis-feedback-format", "legacy",
         ]
         self.log_path = log_path
         self.log = open(log_path, "w") if log_path else subprocess.DEVNULL
