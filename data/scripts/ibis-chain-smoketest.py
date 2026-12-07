@@ -98,8 +98,11 @@ class Simulator:
             str(binary), "-g", "2020B", "--realism", "None", "--localhost",
             "--ibis-port", str(IBIS_PORT),
             "--ibis-feedback-port-base", str(FEEDBACK_BASE),
-            "--ibis-feedback-format", "legacy",
         ]
+        help_output = subprocess.run([str(binary), "--help"], stdout=subprocess.PIPE,
+                                     stderr=subprocess.STDOUT, text=True, check=True, timeout=5).stdout
+        if "--ibis-feedback-format" in help_output:
+            args.extend(["--ibis-feedback-format", "legacy"])
         self.log_path = log_path
         self.log = open(log_path, "w") if log_path else subprocess.DEVNULL
         # stdbuf is redundant against a current simulator-cli, which line-buffers
