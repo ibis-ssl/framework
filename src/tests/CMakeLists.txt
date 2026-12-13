@@ -19,6 +19,7 @@
 # ***************************************************************************
 
 add_executable(cpptests
+    simulator/ibis_feedback.cpp
     core/areaofinterest.cpp
     core/fieldtransform.cpp
     core/vector.cpp

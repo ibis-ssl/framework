@@ -85,13 +85,16 @@ def parse_feedback(data):
 def measure(binary, kind, team, port):
     """Accelerate to TARGET_V along +y, stop by `kind`, return distance travelled."""
     feedback_port = port + 40000
+    args = [str(binary), "-g", "2020B", "--realism", "None", "--localhost",
+            "--ibis-port", str(port), "--ibis-feedback-port-base", str(feedback_port),
+            "--ibis-team-color", team]
+    help_output = subprocess.run([str(binary), "--help"], stdout=subprocess.PIPE,
+                                 stderr=subprocess.STDOUT, text=True, check=True, timeout=5).stdout
+    if "--ibis-feedback-format" in help_output:
+        args.extend(["--ibis-feedback-format", "legacy"])
     log_dir = Path(tempfile.mkdtemp(prefix="ibis-stop-"))
     log = open(log_dir / "simulator-cli.log", "w")
-    proc = subprocess.Popen(
-        [str(binary), "-g", "2020B", "--realism", "None", "--localhost",
-         "--ibis-port", str(port), "--ibis-feedback-port-base", str(feedback_port),
-         "--ibis-team-color", team],
-        stdout=log, stderr=subprocess.STDOUT)
+    proc = subprocess.Popen(args, stdout=log, stderr=subprocess.STDOUT)
     try:
         rx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         rx.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)

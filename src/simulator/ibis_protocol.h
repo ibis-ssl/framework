@@ -7,9 +7,14 @@
 
 #pragma once
 
+#include <bit>
 #include <cmath>
 #include <cstring>
+#include <cstddef>
 #include <cstdint>
+#include <limits>
+#include <optional>
+#include <string_view>
 
 // ---------------------------------------------------------------------------
 // Protocol constants
@@ -211,7 +216,7 @@ inline bool ibisSlotIsEmpty(const uint8_t* d)
 }
 
 // ---------------------------------------------------------------------------
-// 128-byte feedback packet builder
+// Legacy 128-byte feedback packet builder
 // Ported from grSim BinaryFeedbackSender::buildPacket, using scalar args
 // instead of Robot* so it has no grSim/ODE dependency.
 //
@@ -227,15 +232,10 @@ inline bool ibisSlotIsEmpty(const uint8_t* d)
 //   vel_x_ms        - global velocity x in m/s (SSL vision coords)
 //   vel_y_ms        - global velocity y in m/s (SSL vision coords)
 //
-// The layout follows the real robot's STM32 main board byte for byte
-// (G474_Orion_main/Core/Src/ai_comm.c sendRobotInfo()), so a consumer cannot
-// tell the simulator from real hardware by parsing. Fields the simulator has
-// no source for are left at the value real hardware sends when that sensor is
-// absent (zero), rather than repurposed -- a simulator-only marker byte would
-// decode as a real field on the consumer side.
+// Layout from the older G474 sendRobotInfo(), retained for legacy receivers.
 // ---------------------------------------------------------------------------
 
-inline void ibisBuildFeedbackPacket(
+inline void ibisBuildLegacyFeedbackPacket(
     uint8_t* buffer,
     uint8_t  counter,
     uint8_t  tx_cycle,
@@ -253,10 +253,7 @@ inline void ibisBuildFeedbackPacket(
     buffer[0] = 0xAB;
     buffer[1] = 0xEA;
 
-    // Checksum placeholder (2). Real hardware writes the constant 10 here
-    // ("CRC, 10:dummy" in ai_comm.c); it never computes a real checksum, so
-    // host-side checksum validation fails on real packets too. Match that
-    // rather than inventing a value -- the robot id is implied by the port.
+    // The legacy wire format used 10 in place of a checksum.
     buffer[2] = 10;
 
     // AI command check counter echo (3)
@@ -316,4 +313,97 @@ inline void ibisBuildFeedbackPacket(
     // decoded as camera_pos_x = 2.)
 
     // Extended data (64-127): tx_value_array on real hardware, 0 here.
+}
+
+enum class IbisFeedbackFormat { Common, Legacy };
+
+constexpr char IBIS_DEFAULT_FEEDBACK_FORMAT_NAME[] = "common";
+
+inline std::optional<IbisFeedbackFormat> ibisParseFeedbackFormat(std::string_view name)
+{
+    if (name == "common") {
+        return IbisFeedbackFormat::Common;
+    }
+    if (name == "legacy") {
+        return IbisFeedbackFormat::Legacy;
+    }
+    return std::nullopt;
+}
+
+struct IbisFeedbackCounters {
+    uint8_t check = 0;
+    uint8_t txCycle = 0;
+};
+
+inline uint8_t ibisFeedbackCrc8Atm(const uint8_t* data, std::size_t size)
+{
+    uint8_t crc = 0;
+    for (std::size_t i = 0; i < size; ++i) {
+        crc ^= data[i];
+        for (int bit = 0; bit < 8; ++bit) {
+            const bool msb = (crc & 0x80) != 0;
+            crc = static_cast<uint8_t>((crc << 1) ^ (msb ? 0x07 : 0));
+        }
+    }
+    return crc;
+}
+
+inline void ibisWriteFeedbackFloatLE(uint8_t* buffer, float value)
+{
+    static_assert(sizeof(float) == 4 && std::numeric_limits<float>::is_iec559);
+    const auto bits = std::bit_cast<uint32_t>(value);
+    for (int i = 0; i < 4; ++i) {
+        buffer[i] = static_cast<uint8_t>(bits >> (8 * i));
+    }
+}
+
+inline void ibisBuildFeedbackPacket(
+    uint8_t* buffer,
+    IbisFeedbackFormat format,
+    IbisFeedbackCounters& counters,
+    float yaw_rad,
+    bool ball_detected,
+    float odom_x_m,
+    float odom_y_m,
+    float vel_x_ms,
+    float vel_y_ms)
+{
+    // Byte 3 is free-running in simulation. It does not echo a command.
+    const uint8_t check = counters.check++;
+    const uint8_t tx_cycle = counters.txCycle++;
+    if (format == IbisFeedbackFormat::Legacy) {
+        ibisBuildLegacyFeedbackPacket(buffer, check, tx_cycle, yaw_rad, ball_detected,
+                                      0, odom_x_m, odom_y_m, vel_x_ms, vel_y_ms);
+        return;
+    }
+
+    // https://github.com/ibis-ssl/specs/blob/main/common/feedback_packet.md
+    std::memset(buffer, 0, IBIS_FEEDBACK_SIZE);
+    buffer[0] = 0xAB;
+    buffer[1] = 0xEA;
+    buffer[3] = check;
+    buffer[4] = tx_cycle;
+
+    ibisWriteFeedbackFloatLE(buffer + 13, yaw_rad * static_cast<float>(180.0 / M_PI));
+    buffer[17] = ball_detected ? 1 : 0;
+    buffer[18] = buffer[17];
+
+    // Preserve the legacy simulator's fixed battery, capacitor and thermal values.
+    ibisWriteFeedbackFloatLE(buffer + 24, 24.0f);
+    buffer[29] = 25; // FET
+    buffer[30] = 25; // Coil 0
+    buffer[31] = 25; // Coil 1
+    ibisWriteFeedbackFloatLE(buffer + 32, 200.0f);
+    for (int motor = 0; motor < 4; ++motor) {
+        buffer[60 + motor] = 25;
+        // Orion has no steering motors. 0 rad is 0x7FFF, high byte first.
+        buffer[100 + 2 * motor] = 0x7F;
+        buffer[101 + 2 * motor] = 0xFF;
+    }
+
+    ibisWriteFeedbackFloatLE(buffer + 112, odom_x_m);
+    ibisWriteFeedbackFloatLE(buffer + 116, odom_y_m);
+    ibisWriteFeedbackFloatLE(buffer + 120, vel_x_ms);
+    ibisWriteFeedbackFloatLE(buffer + 124, vel_y_ms);
+    buffer[2] = ibisFeedbackCrc8Atm(buffer + 3, IBIS_FEEDBACK_SIZE - 3);
 }
