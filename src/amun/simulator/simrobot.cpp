@@ -32,6 +32,11 @@ using namespace camun::simulator;
 
 const float MAX_SPEED = 1000;
 
+// The Orion main board waits this long between two kicks (orion/main/Core/Src/can_ibis.c)
+const double ORION_RECHARGE_TIME = 0.5;
+// Balls further off the center of the mouth do not reliably trigger the Orion ball sensor [m]
+const float ORION_SENSOR_HALF_WIDTH = 0.035f;
+
 float boundSpeed(float speed)
 {
     return qBound(-MAX_SPEED, speed, MAX_SPEED);
@@ -360,6 +365,8 @@ void SimRobot::begin(SimBall *ball, double time)
     }
 
     if (handleMoveCommand()) {
+        // the pose was set from outside, so the model must not continue its old motion
+        m_orionActive = false;
         return;
     }
 
@@ -372,7 +379,8 @@ void SimRobot::begin(SimBall *ball, double time)
     if (!m_inStandby && m_charge) {
         m_shootTime += time;
         // recharge only after a short timeout, to prevent kick the ball twice
-        if (!m_isCharged && m_shootTime > 0.1) {
+        const double rechargeTime = m_sslCommand.has_orion_drive() ? ORION_RECHARGE_TIME : 0.1;
+        if (!m_isCharged && m_shootTime > rechargeTime) {
             m_isCharged = true;
         }
     } else {
@@ -413,6 +421,12 @@ void SimRobot::begin(SimBall *ball, double time)
         m_isCharged = false;
         m_shootTime = 0.0;
     }
+
+    if (!m_inStandby && m_sslCommand.has_orion_drive() && !m_sslCommand.orion_drive().coast()) {
+        driveOrion(time);
+        return;
+    }
+    m_orionActive = false;
 
     if (m_inStandby || !m_sslCommand.has_move_command() || !m_sslCommand.move_command().has_local_velocity()) {
         return;
@@ -486,6 +500,62 @@ void SimRobot::begin(SimBall *ball, double time)
         m_body->applyCentralForce(t * force * SIMULATOR_SCALE);
         m_body->applyTorque(torque * SIMULATOR_SCALE * SIMULATOR_SCALE);
     }
+}
+
+void SimRobot::driveOrion(double time)
+{
+    const sslsim::OrionDrive &drive = m_sslCommand.orion_drive();
+
+    // bullet: forward is +y. Field frame of this function: x along bullet x.
+    const btTransform transform = m_body->getWorldTransform();
+    const btVector3 forward = transform.getBasis().getColumn(1);
+    const double yaw = std::atan2(forward.y(), forward.x());
+    const btVector3 velocity = m_body->getLinearVelocity() / SIMULATOR_SCALE;
+    const orion::Vec2 actual{velocity.x(), velocity.y()};
+
+    if (!m_orionActive || m_orionRobot8 != drive.robot8()) {
+        m_orionRobot8 = drive.robot8();
+        m_orionPlant = orion::OrionPlant(m_orionRobot8 ? orion::ROBOT8_PLANT : orion::COMMON_PLANT);
+        m_orionMain.reset(actual);
+        m_orionVelocity = actual;
+        m_orionActive = true;
+    }
+
+    // SSL vision x is bullet y, vision y is bullet -x
+    orion::DriveCommand command;
+    command.globalVelocity = {-drive.velocity_y(), drive.velocity_x()};
+    command.targetYaw = drive.orientation() + M_PI_2;
+    command.accelerationLimit = drive.acceleration_limit();
+    command.angularVelocityLimit = drive.angular_velocity_limit();
+    m_orionMain.step(command, yaw, time);
+
+    // After a collision the model has to continue from the real velocity
+    const orion::Vec2 deviation{m_orionVelocity.x - actual.x, m_orionVelocity.y - actual.y};
+    const double maxDeviation = 0.2;
+    const double scale = std::min(1.0, maxDeviation / std::max(orion::norm(deviation), 1e-6));
+    m_orionVelocity = {actual.x + deviation.x * scale, actual.y + deviation.y * scale};
+
+    const orion::Vec2 accel = orion::rotate(
+        m_orionPlant.step(m_orionMain.localVelocity(yaw), orion::rotate(m_orionVelocity, -yaw), time), yaw);
+    m_orionVelocity.x += accel.x * time;
+    m_orionVelocity.y += accel.y * time;
+
+    // Make the rigid body follow the model. V compensates the damping, K the friction on the floor.
+    const double V = 1.2;
+    const double K = 0.5 / time;
+    orion::Vec2 drivingAccel{accel.x + V * actual.x + K * (m_orionVelocity.x - actual.x),
+                             accel.y + V * actual.y + K * (m_orionVelocity.y - actual.y)};
+    const double maxAccel = 15.0;
+    const double limit = std::min(1.0, maxAccel / std::max(orion::norm(drivingAccel), 1e-6));
+    const btVector3 force(drivingAccel.x * limit * m_specs.mass(), drivingAccel.y * limit * m_specs.mass(), 0);
+
+    const float omega = m_body->getAngularVelocity().z();
+    const float a_phi = 1.603f * omega + 0.5f / time * (m_orionMain.yawRate() - omega);
+    const float a_phi_bound = bound(a_phi, omega, 2 * m_specs.strategy().a_speedup_phi_max(), 2 * m_specs.strategy().a_brake_phi_max());
+
+    m_body->activate();
+    m_body->applyCentralForce(force * SIMULATOR_SCALE);
+    m_body->applyTorque(btVector3(0, 0, a_phi_bound * 0.007884f) * SIMULATOR_SCALE * SIMULATOR_SCALE);
 }
 
 void SimRobot::generateVelocityCoupling()
@@ -583,6 +653,13 @@ bool SimRobot::canKickBall(SimBall *ball) const
     // can't kick jumping ball
     if (ballPos.z() > 0.05f * SIMULATOR_SCALE) {
         return false;
+    }
+
+    if (m_sslCommand.has_orion_drive()) {
+        const btVector3 localBall = m_body->getWorldTransform().inverse() * ball->body()->getWorldTransform().getOrigin();
+        if (std::abs(localBall.x()) > ORION_SENSOR_HALF_WIDTH * SIMULATOR_SCALE) {
+            return false;
+        }
     }
 
     if (m_holdBallConstraint) {

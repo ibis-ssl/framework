@@ -1,0 +1,27 @@
+# Vision of the ibis test field: one camera, SSL log of 2026-12-26 (15 minutes).
+# Noise, frame interval and missing frames are measured. vision_delay is chosen so that the
+# total lag from command to tracked motion fits the robot 8 runs. missing_ball_detections is
+# an assumption: the log cannot tell a missed ball from a hidden one.
+stddev_ball_p: 0.00025
+stddev_robot_p: 0.00011
+stddev_robot_phi: 0.0018
+stddev_ball_area: 6.5
+enable_invisible_ball: true
+ball_visibility_threshold: 0.4
+camera_overlap: 0.3
+dribbler_ball_detections: 0
+camera_position_error: 0
+robot_command_loss: 0
+robot_response_loss: 0
+missing_ball_detections: 0.02
+vision_delay: 60000000
+vision_processing_time: 10000000
+simulate_dribbling: true
+object_position_offset: 0
+missing_robot_detections: 0.001
+command_delay: 0
+robot_rotation_error: 0
+rotated_robot_detections_start: 0
+rotated_robot_detections_stop: 1
+vision_frame_interval: 20000000
+missing_vision_frames: 0.05
