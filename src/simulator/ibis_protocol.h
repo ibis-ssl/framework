@@ -7,6 +7,8 @@
 
 #pragma once
 
+#include <string>
+#include <algorithm>
 #include <bit>
 #include <cmath>
 #include <cstring>
@@ -30,7 +32,7 @@ constexpr double IBIS_CHIP_ANGLE_DEG     = 30.0;
 constexpr double IBIS_CHIP_ANGLE_RAD     = IBIS_CHIP_ANGLE_DEG * M_PI / 180.0;
 constexpr double IBIS_MAX_KICK_SPEED     = 8.0;  // m/s
 constexpr double IBIS_THETA_P_GAIN       = 4.0;
-constexpr double IBIS_DT                 = 1.0 / 30.0;
+constexpr double IBIS_DT                 = 1.0 / 30.0; // longest step of the acceleration limit
 constexpr int    IBIS_FEEDBACK_SIZE      = 128;
 constexpr int    IBIS_FEEDBACK_PORT_BASE = 50100;
 constexpr double IBIS_POSITION_MATCH_THRESHOLD = 0.5; // metres
@@ -97,6 +99,29 @@ enum IbisFlagBit {
 // ---------------------------------------------------------------------------
 // Deserialized ibis command
 // ---------------------------------------------------------------------------
+
+// How the robots of the ibis team respond to a command.
+//   legacy: ideal robot, the simulator tracks the velocity almost immediately
+//   orion:  main board, response lag and direction dependent acceleration of an Orion robot
+//   orion8: orion plus the sideways leak of robot 8, applied to every robot of the team.
+//           Meant for runs with a single robot, together with --body-map of cm4_sim.
+enum class IbisRobotModel { Legacy, Orion, Orion8 };
+
+inline std::optional<IbisRobotModel> ibisParseRobotModel(const std::string& name)
+{
+    if (name == "legacy") { return IbisRobotModel::Legacy; }
+    if (name == "orion")  { return IbisRobotModel::Orion; }
+    if (name == "orion8") { return IbisRobotModel::Orion8; }
+    return std::nullopt;
+}
+
+// Straight kick speed [m/s] of an Orion robot. Measured on robot 8 (2026-12-26) at a power
+// of 0.15 (about 2.4 m/s) and 0.25 (3.3 to 4.1 m/s). Everything above is extrapolated.
+inline double ibisOrionKickSpeed(double power)
+{
+    if (power <= 0.15) { return std::max(0.0, power) * (2.4 / 0.15); }
+    return 2.4 + (power - 0.15) * 13.0;
+}
 
 struct IbisCommand {
     uint8_t control_mode;            // IBIS_MODE_*

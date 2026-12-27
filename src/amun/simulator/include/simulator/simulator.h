@@ -125,6 +125,9 @@ private:
     // systemDelay + visionProcessingTime = visionDelay
     qint64 m_visionDelay;
     qint64 m_visionProcessingTime;
+    qint64 m_visionFrameInterval = 0;
+    qint64 m_nextVisionFrame = 0;
+    float m_missingVisionFrames = 0;
 
     qint64 m_minRobotDetectionTime = 0;
     qint64 m_minBallDetectionTime = 0;

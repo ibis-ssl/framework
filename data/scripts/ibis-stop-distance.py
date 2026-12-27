@@ -74,12 +74,16 @@ def build_packet(counter, pos, speed, theta, stop_emergency=False):
 
 
 def parse_feedback(data):
-    """(x, y, vx) in metres and m/s, or None if this is not a feedback packet."""
+    """(x, y, speed) in metres and m/s, or None if this is not a feedback packet.
+
+    The velocity is in the robot frame, and the robot turns while it accelerates,
+    so only its magnitude says how fast the robot is.
+    """
     if len(data) != 128 or data[0] != 0xAB or data[1] != 0xEA:
         return None
     return (struct.unpack_from("<f", data, 44)[0],
             struct.unpack_from("<f", data, 48)[0],
-            struct.unpack_from("<f", data, 52)[0])
+            math.hypot(*struct.unpack_from("<2f", data, 52)))
 
 
 def measure(binary, kind, team, port):

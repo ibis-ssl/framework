@@ -14,6 +14,25 @@ message RobotCommand {
     optional float kick_angle = 4 [default = 0];
     // Dribbler speed in rounds per minute [rpm]
     optional float dribbler_speed = 5;
+    // ibis extension, not part of the official protocol. Only set inside simulator-cli.
+    optional OrionDrive orion_drive = 1000;
+}
+
+// Command as the main board of an ibis Orion robot receives it. Replaces move_command.
+message OrionDrive {
+    // Velocity in the field coordinate system [m/s]
+    required float velocity_x = 1;
+    required float velocity_y = 2;
+    // Heading in the field coordinate system [rad]
+    required float orientation = 3;
+    // [m/s^2]
+    required float acceleration_limit = 4;
+    // [rad/s]
+    required float angular_velocity_limit = 5;
+    // Use the parameters fitted to robot 8, including its sideways leak
+    optional bool robot8 = 6 [default = false];
+    // Do not drive the wheels (safety stop)
+    optional bool coast = 7 [default = false];
 }
 
 // Wrapper for different kinds of movement commands

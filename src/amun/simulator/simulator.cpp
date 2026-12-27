@@ -291,7 +291,22 @@ void Simulator::process()
 
     // send a vision packet every second simulation frame
     // with the 125 Hz base loop this results in an effective vision frequency of 62.5 Hz
-    if ((m_simulationFrameCounter++ % 2) == 0) {
+    bool sendVision = (m_simulationFrameCounter++ % 2) == 0;
+    if (m_visionFrameInterval > 0) {
+        sendVision = m_time >= m_nextVisionFrame;
+        if (sendVision) {
+            // keep the average rate, but do not catch up after a pause
+            m_nextVisionFrame = std::max(m_nextVisionFrame + m_visionFrameInterval, m_time);
+        }
+    }
+    if (sendVision && m_missingVisionFrames > 0 && m_data->rng.uniformFloat(0, 1) < m_missingVisionFrames) {
+        sendVision = false;
+        // a lost frame leaves a gap in the frame numbers
+        for (auto &frameNumber : m_lastFrameNumber) {
+            frameNumber.second++;
+        }
+    }
+    if (sendVision) {
         auto data = createVisionPacket();
 
 
@@ -863,6 +878,14 @@ void Simulator::handleCommand(const Command &command)
 
             if (realism.has_vision_delay()) {
                 m_visionDelay = std::max((qint64)0, (qint64)realism.vision_delay());
+            }
+
+            if (realism.has_vision_frame_interval()) {
+                m_visionFrameInterval = std::max((qint64)0, (qint64)realism.vision_frame_interval());
+            }
+
+            if (realism.has_missing_vision_frames()) {
+                m_missingVisionFrames = realism.missing_vision_frames();
             }
 
             if (realism.has_vision_processing_time()) {

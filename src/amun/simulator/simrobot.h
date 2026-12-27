@@ -21,6 +21,7 @@
 #ifndef SIMROBOT_H
 #define SIMROBOT_H
 
+#include "orionmodel.h"
 #include "protobuf/robot.pb.h"
 #include "protobuf/sslsim.h"
 #include <QList>
@@ -79,6 +80,7 @@ private:
     void dribble(SimBall *ball, float speed);
     bool handleMoveCommand();
     void reportAccelerationLimits() const;
+    void driveOrion(double time);
     void generateVelocityCoupling();
 
     RNG *m_rng;
@@ -115,6 +117,13 @@ private:
     bool m_perfectDribbler = false;
     double m_dribblerReleaseCooldown = 0.0;
     float m_rotationError = 0.0f;
+
+    // only used while the commands carry orion_drive
+    orion::OrionMainControl m_orionMain;
+    orion::OrionPlant m_orionPlant;
+    bool m_orionActive = false;
+    bool m_orionRobot8 = false;
+    orion::Vec2 m_orionVelocity; // velocity the plant model asks for, field frame
 
     qint64 m_lastSendTime = 0;
 

@@ -658,10 +658,11 @@ void SimProxy::handleCommand(const Command &command) {
 class IbisCommandAdaptor : public QObject {
     Q_OBJECT
 public:
-    IbisCommandAdaptor(int port, Timer* timer, double accSpeedup, double accBrake,
+    IbisCommandAdaptor(int port, Timer* timer, IbisRobotModel model, double accSpeedup, double accBrake,
                        bool useReferee, bool explicitColorSet, bool explicitIsBlue)
         : m_server(this)
         , m_timer(timer)
+        , m_model(model)
         , m_accSpeedup(accSpeedup)
         , m_accBrake(accBrake)
         , m_ibisIsBlue(explicitColorSet ? explicitIsBlue : true)
@@ -791,13 +792,16 @@ private slots:
                     // brake. Leaving move_command unset lands on SimRobot's
                     // !has_move_command() early return, which skips the wheel PID and
                     // lets the robot coast the same way. Emitting a zero velocity would
-                    // instead drive the PID and brake in 0.133 m vs 0.573 m coasting,
+                    // instead drive the PID and brake in 0.29 m vs 0.63 m coasting,
                     // making every safety stop look better in simulation than on the
                     // field. prev_v* still has to be cleared: it is the mode 3
                     // acceleration-limiter state, so a stale value would ramp the first
                     // command after the stop clears from the pre-stop velocity.
                     m_robotStates[robot_id].prev_vx = 0.0;
                     m_robotStates[robot_id].prev_vy = 0.0;
+                    if (m_model != IbisRobotModel::Legacy) {
+                        setOrionDrive(robotCmd, cmd)->set_coast(true);
+                    }
                 } else if (cmd.control_mode != IBIS_MODE_POLAR_VELOCITY_TARGET) {
                     // This adaptor emulates the robot's STM32 (G474) main board, which
                     // implements POLAR_VELOCITY_TARGET only. Any other mode means the
@@ -812,6 +816,10 @@ private slots:
                     lv->set_angular(0.0f);
                     m_robotStates[robot_id].prev_vx = 0.0;
                     m_robotStates[robot_id].prev_vy = 0.0;
+                } else if (m_model != IbisRobotModel::Legacy) {
+                    // Acceleration ramp and heading control run inside the physics loop
+                    setOrionDrive(robotCmd, cmd);
+                    setKickAndDribble(robotCmd, cmd);
                 } else {
                     const double current_theta = vis->orientation_rad;
 
@@ -839,7 +847,10 @@ private slots:
                     const double delta_vx   = target_vx - state.prev_vx;
                     const double delta_vy   = target_vy - state.prev_vy;
                     const double delta_norm = std::hypot(delta_vx, delta_vy);
-                    const double max_delta  = acc_limit * IBIS_DT;
+                    // The limit is per second, not per packet: cm4_sim sends at 1 kHz.
+                    const double elapsed = std::max(0.0, (start - state.last_ramp_ns) * 1e-9);
+                    state.last_ramp_ns = start;
+                    const double max_delta  = acc_limit * std::min(elapsed, IBIS_DT);
 
                     double out_vx, out_vy;
                     if (delta_norm > max_delta && delta_norm > 1e-9) {
@@ -864,15 +875,7 @@ private slots:
                     lv->set_left(static_cast<float>(out_vy));
                     lv->set_angular(static_cast<float>(omega));
 
-                    if (cmd.kick_power > 0.001f) {
-                        robotCmd->set_kick_speed(static_cast<float>(IBIS_MAX_KICK_SPEED * cmd.kick_power));
-                        robotCmd->set_kick_angle(cmd.enable_chip ? static_cast<float>(IBIS_CHIP_ANGLE_DEG) : 0.0f);
-                    }
-                    if (cmd.dribble_power > 0.001f) {
-                        // Match Amun's normalized 0..1 dribbler command conversion.
-                        constexpr float kMaxDribblerSpeedRpm = static_cast<float>(150.0 * 60.0 * 0.5 / M_PI);
-                        robotCmd->set_dribbler_speed(kMaxDribblerSpeedRpm * cmd.dribble_power);
-                    }
+                    setKickAndDribble(robotCmd, cmd);
                 }
 
                 if (ibisIsBlue) { hasBlue = true; } else { hasYellow = true; }
@@ -889,6 +892,36 @@ private slots:
     }
 
 private:
+    sslsim::OrionDrive* setOrionDrive(sslsim::RobotCommand* robotCmd, const IbisCommand& cmd) const {
+        auto* drive = robotCmd->mutable_orion_drive();
+        double speed = cmd.polar_velocity_r;
+        if (cmd.linear_velocity_limit > 0.0f) {
+            speed = std::min(speed, static_cast<double>(cmd.linear_velocity_limit));
+        }
+        drive->set_velocity_x(static_cast<float>(speed * std::cos(cmd.polar_velocity_theta)));
+        drive->set_velocity_y(static_cast<float>(speed * std::sin(cmd.polar_velocity_theta)));
+        drive->set_orientation(cmd.target_global_theta);
+        drive->set_acceleration_limit(cmd.acceleration_limit);
+        drive->set_angular_velocity_limit(cmd.angular_velocity_limit);
+        drive->set_robot8(m_model == IbisRobotModel::Orion8);
+        return drive;
+    }
+
+    void setKickAndDribble(sslsim::RobotCommand* robotCmd, const IbisCommand& cmd) const {
+        if (cmd.kick_power > 0.001f) {
+            // The chip kick of the Orion has not been measured, so it stays as it was.
+            const bool orionKick = m_model != IbisRobotModel::Legacy && !cmd.enable_chip;
+            const double speed = orionKick ? ibisOrionKickSpeed(cmd.kick_power) : IBIS_MAX_KICK_SPEED * cmd.kick_power;
+            robotCmd->set_kick_speed(static_cast<float>(speed));
+            robotCmd->set_kick_angle(cmd.enable_chip ? static_cast<float>(IBIS_CHIP_ANGLE_DEG) : 0.0f);
+        }
+        if (cmd.dribble_power > 0.001f) {
+            // Match Amun's normalized 0..1 dribbler command conversion.
+            constexpr float kMaxDribblerSpeedRpm = static_cast<float>(150.0 * 60.0 * 0.5 / M_PI);
+            robotCmd->set_dribbler_speed(kMaxDribblerSpeedRpm * cmd.dribble_power);
+        }
+    }
+
     // Logs at most once per second per robot, so a persistently misconfigured
     // chain produces a readable hint instead of a flood at the command rate.
     void warnUnsupportedMode(int robot_id, uint8_t mode) {
@@ -955,6 +988,7 @@ private:
     struct PerRobotState {
         double  prev_vx            = 0.0;
         double  prev_vy            = 0.0;
+        qint64  last_ramp_ns       = 0;
         uint8_t last_check_counter = 0xFF;
         qint64  last_mode_warn_ns  = 0;
         bool    mode_warned        = false;
@@ -968,6 +1002,7 @@ private:
 
     QUdpSocket m_server;
     Timer*     m_timer;
+    IbisRobotModel m_model;
     double     m_accSpeedup;
     double     m_accBrake;
     bool       m_ibisIsBlue      = true;
@@ -1230,6 +1265,8 @@ int main(int argc, char* argv[])
     QCommandLineOption ibisAccSpeedupOpt("ibis-acc-speedup", "Acceleration limit for speedup [m/s^2]", "accel", "4.0");
     QCommandLineOption ibisAccBrakeOpt("ibis-acc-brake", "Acceleration limit for braking [m/s^2]", "accel", "6.0");
     QCommandLineOption ibisRefereePortOpt("ibis-referee-port", "Game Controller multicast port for team color detection", "port", QString::number(SSL_GAME_CONTROLLER_PORT));
+    QCommandLineOption ibisRobotModelOpt("ibis-robot-model", "Response of the ibis robots: legacy (ideal), orion or orion8", "model", "legacy");
+    parser.addOption(ibisRobotModelOpt);
     parser.addOption(ibisPortOpt);
     parser.addOption(ibisFeedbackAddrOpt);
     parser.addOption(ibisFeedbackPortBaseOpt);
@@ -1248,6 +1285,14 @@ int main(int argc, char* argv[])
     if (!feedbackFormat) {
         log(stderr, "ibis: invalid --ibis-feedback-format '%s'; expected common or legacy\n",
             feedbackFormatName.c_str());
+        return EXIT_FAILURE;
+    }
+
+    const std::string robotModelName = parser.value(ibisRobotModelOpt).toStdString();
+    const auto robotModel = ibisParseRobotModel(robotModelName);
+    if (!robotModel) {
+        log(stderr, "ibis: invalid --ibis-robot-model '%s'; expected legacy, orion or orion8\n",
+            robotModelName.c_str());
         return EXIT_FAILURE;
     }
 
@@ -1361,7 +1406,7 @@ int main(int argc, char* argv[])
         }
         const quint16 refereePort   = static_cast<quint16>(parser.value(ibisRefereePortOpt).toUInt());
 
-        auto* ibisCmd = new IbisCommandAdaptor(cmdPort, &timer, accSpeedup, accBrake,
+        auto* ibisCmd = new IbisCommandAdaptor(cmdPort, &timer, *robotModel, accSpeedup, accBrake,
                                                useReferee, explicitColorSet, explicitIsBlue);
         auto* ibisFb  = new IbisFeedbackAdaptor(fbAddr, fbPortBase, *feedbackFormat,
                                                useReferee, explicitColorSet, explicitIsBlue);
@@ -1395,7 +1440,7 @@ int main(int argc, char* argv[])
         ibisCmd->moveToThread(&rcv_thread);
         ibisFb->moveToThread(&rcv_thread);
 
-        log(stdout, "ibis: command receiver on UDP port %d\n", cmdPort);
+        log(stdout, "ibis: command receiver on UDP port %d, robot model %s\n", cmdPort, robotModelName.c_str());
         log(stdout, "ibis: feedback sender to %s base port %d synchronized to simulator loop (125 Hz), format %s\n",
             parser.value(ibisFeedbackAddrOpt).toStdString().c_str(),
             static_cast<int>(fbPortBase), feedbackFormatName.c_str());

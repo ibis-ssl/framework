@@ -57,4 +57,9 @@ message RealismConfigErForce {
     optional float rotated_robot_detections_start = 20;
     // The probability to stop adding rotated robot detections once started.
     optional float rotated_robot_detections_stop = 21;
+    // ibis extension: average time between two vision frames, rounded to simulation steps [ns].
+    // Defaults to every second simulation step.
+    optional int64 vision_frame_interval = 1000;
+    // ibis extension: probability that a whole vision frame is lost [0-1]
+    optional float missing_vision_frames = 1001;
 }
