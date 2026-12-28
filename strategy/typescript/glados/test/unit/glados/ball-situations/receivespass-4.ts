@@ -750,7 +750,6 @@ export const partialAmun: any = {
 			"shoot_radius": 0.067,
 			"dribbler_height": 0.04,
 			"type": pb.robot.Specs.GenerationType.Regular,
-			"pattern_rotation": 0
 		},
 		{
 			"generation": 4,
@@ -785,7 +784,6 @@ export const partialAmun: any = {
 			"shoot_radius": 0.067,
 			"dribbler_height": 0.04,
 			"type": pb.robot.Specs.GenerationType.Regular,
-			"pattern_rotation": 0
 		},
 		{
 			"generation": 4,
@@ -820,7 +818,6 @@ export const partialAmun: any = {
 			"shoot_radius": 0.067,
 			"dribbler_height": 0.04,
 			"type": pb.robot.Specs.GenerationType.Regular,
-			"pattern_rotation": 0
 		},
 		{
 			"generation": 4,
@@ -855,7 +852,6 @@ export const partialAmun: any = {
 			"shoot_radius": 0.067,
 			"dribbler_height": 0.04,
 			"type": pb.robot.Specs.GenerationType.Regular,
-			"pattern_rotation": 0
 		},
 		{
 			"generation": 4,
@@ -890,7 +886,6 @@ export const partialAmun: any = {
 			"shoot_radius": 0.067,
 			"dribbler_height": 0.04,
 			"type": pb.robot.Specs.GenerationType.Regular,
-			"pattern_rotation": 0
 		},
 		{
 			"generation": 4,
@@ -925,7 +920,6 @@ export const partialAmun: any = {
 			"shoot_radius": 0.067,
 			"dribbler_height": 0.04,
 			"type": pb.robot.Specs.GenerationType.Regular,
-			"pattern_rotation": 0
 		},
 		{
 			"generation": 4,
@@ -960,7 +954,6 @@ export const partialAmun: any = {
 			"shoot_radius": 0.067,
 			"dribbler_height": 0.04,
 			"type": pb.robot.Specs.GenerationType.Regular,
-			"pattern_rotation": 0
 		},
 		{
 			"generation": 4,
@@ -995,7 +988,6 @@ export const partialAmun: any = {
 			"shoot_radius": 0.067,
 			"dribbler_height": 0.04,
 			"type": pb.robot.Specs.GenerationType.Regular,
-			"pattern_rotation": 0
 		},
 		{
 			"generation": 4,
@@ -1030,7 +1022,6 @@ export const partialAmun: any = {
 			"shoot_radius": 0.067,
 			"dribbler_height": 0.04,
 			"type": pb.robot.Specs.GenerationType.Regular,
-			"pattern_rotation": 0
 		},
 		{
 			"generation": 4,
@@ -1065,7 +1056,6 @@ export const partialAmun: any = {
 			"shoot_radius": 0.067,
 			"dribbler_height": 0.04,
 			"type": pb.robot.Specs.GenerationType.Regular,
-			"pattern_rotation": 0
 		},
 		{
 			"generation": 4,
@@ -1100,7 +1090,6 @@ export const partialAmun: any = {
 			"shoot_radius": 0.067,
 			"dribbler_height": 0.04,
 			"type": pb.robot.Specs.GenerationType.Regular,
-			"pattern_rotation": 0
 		},
 		] };
 	},
