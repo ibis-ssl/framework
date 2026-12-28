@@ -1,0 +1,13 @@
+/build*
+/.git
+/.github
+/.idea
+/.vscode*
+/autoref
+/docs
+**/node_modules
+/strategy/typescript/built
+/strategy/typescript/base/protobuf.ts
+/data/docker
+
+# vim: filetype=gitignore
