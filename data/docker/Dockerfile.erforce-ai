@@ -1,0 +1,70 @@
+#
+# Runs the GLaDOS strategy as the blue team against an external simulator, without a GUI (src/amunmatch)
+#
+FROM ubuntu:24.04 AS build-stage
+
+# some of the downloaded dependencies contain non-ASCII file names
+ENV LANG=C.UTF-8
+ARG DEBIAN_FRONTEND=noninteractive
+RUN set -xe; \
+	apt-get update; \
+	apt-get install --no-install-recommends -y \
+		ca-certificates cmake g++ git libssl-dev make ninja-build patch \
+		protobuf-compiler libprotobuf-dev \
+		qt6-base-dev libqt6opengl6-dev \
+		libsdl2-dev libusb-1.0-0-dev; \
+	rm -rf /var/lib/apt/lists/*;
+
+# version-2-ubuntu-24.04-x64, see Dockerfile.ci-ubuntu-24.04
+ENV V8_INCLUDE_DIR=/libs/v8/include
+ENV V8_OUTPUT_DIR=/libs/v8/out/x64.release
+COPY --from=roboticserlangen/v8@sha256:197ef639304023195d8195a2c48f7e57fda254f75efbb8b1486050c6294ac2c0 /v8/v8 /libs/v8
+
+# The paths to config, data, libs and strategy are compiled in, thus use the same directory in both stages
+WORKDIR /home/default
+COPY CMakeLists.txt COPYING COPYING.GPL ./
+COPY cmake cmake
+COPY config config
+COPY data data
+COPY libs libs
+COPY src src
+RUN set -xe; \
+	cmake -GNinja -B build -DCMAKE_BUILD_TYPE=Release; \
+	cmake --build build --target amun-cli amun-match;
+
+# Compiles the strategy. Without an entrypoint amun-cli only lists the available ones
+COPY strategy strategy
+RUN set -xe; \
+	./build/bin/amun-cli strategy/typescript/glados/init.ts | tee /tmp/entrypoints; \
+	grep -Fx "Entrypoint: ' main'" /tmp/entrypoints; \
+	test -d strategy/typescript/built/built;
+
+#
+# Run stage
+#
+FROM ubuntu:24.04
+
+LABEL org.opencontainers.image.licenses="GPL-3.0-or-later"
+
+ARG DEBIAN_FRONTEND=noninteractive
+RUN set -xe; \
+	apt-get update; \
+	apt-get install --no-install-recommends -y \
+		libgomp1 libqt6core6t64 libqt6network6t64 libssl3t64 libusb-1.0-0 tini; \
+	rm -rf /var/lib/apt/lists/*;
+
+RUN useradd --create-home --shell /bin/bash default
+USER default
+WORKDIR /home/default
+
+COPY --chown=default:default --from=build-stage /home/default/COPYING /home/default/COPYING.GPL ./
+COPY --chown=default:default --from=build-stage /home/default/config config
+COPY --chown=default:default --from=build-stage /home/default/data/precomputation data/precomputation
+COPY --chown=default:default --from=build-stage /home/default/libs/tsc libs/tsc
+COPY --chown=default:default --from=build-stage /home/default/strategy strategy
+COPY --chown=default:default --from=build-stage /home/default/build/bin build/bin
+
+# fail the build if a shared library is missing
+RUN ./build/bin/amun-match --help
+
+ENTRYPOINT ["tini", "--", "./build/bin/amun-match"]

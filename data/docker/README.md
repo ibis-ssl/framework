@@ -23,6 +23,17 @@ This image is available from Docker Hub at
 The available tags are `latest` and `commit-12HASH`, where `12HASH` are the
 first twelve letters identifying the commit the build is based on.
 
+## ER-Force AI
+`Dockerfile.erforce-ai` contains `amun-match`, which plays the blue team with
+the GLaDOS strategy against an external simulator and game controller, without
+a GUI. Vision, referee and simulator must be reachable from the container, e.g.
+by using the host network:
+```bash
+$ docker run --network host sometag --vision-port 10020 --referee-port 10003
+```
+Run it with `--help` for all options. The process exits with an error if the
+strategy can not be loaded or keeps crashing.
+
 ## Robocup setup
 According to the Robocup simulation setup developed
 [here](https://github.com/RoboCup-SSL/ssl-simulation-setup), an image specified
