@@ -672,6 +672,8 @@ public:
         connect(&m_server, &QUdpSocket::readyRead, this, &IbisCommandAdaptor::handleDatagrams);
     }
 
+    bool isBound() const { return m_server.state() == QAbstractSocket::BoundState; }
+
 public slots:
     void handleRefereePacket(bool ibisIsBlue) {
         if (!m_refereeResolved) {
@@ -1266,7 +1268,11 @@ int main(int argc, char* argv[])
     QCommandLineOption ibisAccBrakeOpt("ibis-acc-brake", "Acceleration limit for braking [m/s^2]", "accel", "6.0");
     QCommandLineOption ibisRefereePortOpt("ibis-referee-port", "Game Controller multicast port for team color detection", "port", QString::number(SSL_GAME_CONTROLLER_PORT));
     QCommandLineOption ibisRobotModelOpt("ibis-robot-model", "Response of the ibis robots: legacy (ideal), orion or orion8", "model", "legacy");
+    QCommandLineOption ibisOpponentPortOpt("ibis-opponent-port", "Also accept ibis commands for the other team on this UDP port, so that ibis can play against itself (off by default)", "port");
+    QCommandLineOption ibisOpponentFeedbackPortBaseOpt("ibis-opponent-feedback-port-base", "Base port of the ibis feedback of the other team, required with --ibis-opponent-port", "port");
     parser.addOption(ibisRobotModelOpt);
+    parser.addOption(ibisOpponentPortOpt);
+    parser.addOption(ibisOpponentFeedbackPortBaseOpt);
     parser.addOption(ibisPortOpt);
     parser.addOption(ibisFeedbackAddrOpt);
     parser.addOption(ibisFeedbackPortBaseOpt);
@@ -1293,6 +1299,24 @@ int main(int argc, char* argv[])
     if (!robotModel) {
         log(stderr, "ibis: invalid --ibis-robot-model '%s'; expected legacy, orion or orion8\n",
             robotModelName.c_str());
+        return EXIT_FAILURE;
+    }
+
+    const bool hasIbisOpponent = parser.isSet(ibisOpponentPortOpt);
+    if (hasIbisOpponent != parser.isSet(ibisOpponentFeedbackPortBaseOpt)) {
+        log(stderr, "ibis: --ibis-opponent-port and --ibis-opponent-feedback-port-base must be given together\n");
+        return EXIT_FAILURE;
+    }
+    // Both teams send feedback to base port + robot id (0..15), so close base ports would mix them up.
+    bool opponentPortOk = true, opponentFeedbackPortOk = true;
+    const quint16 opponentPort = hasIbisOpponent ? parser.value(ibisOpponentPortOpt).toUShort(&opponentPortOk) : 0;
+    const quint16 opponentFeedbackPortBase =
+        hasIbisOpponent ? parser.value(ibisOpponentFeedbackPortBaseOpt).toUShort(&opponentFeedbackPortOk) : 0;
+    if (hasIbisOpponent
+        && (!opponentPortOk || opponentPort == 0 || !opponentFeedbackPortOk || opponentFeedbackPortBase == 0
+            || opponentFeedbackPortBase > 65535 - 15
+            || std::abs(opponentFeedbackPortBase - parser.value(ibisFeedbackPortBaseOpt).toInt()) < 16)) {
+        log(stderr, "ibis: the opponent ports must be valid, and the two feedback base ports at least 16 apart\n");
         return EXIT_FAILURE;
     }
 
@@ -1406,44 +1430,64 @@ int main(int argc, char* argv[])
         }
         const quint16 refereePort   = static_cast<quint16>(parser.value(ibisRefereePortOpt).toUInt());
 
-        auto* ibisCmd = new IbisCommandAdaptor(cmdPort, &timer, *robotModel, accSpeedup, accBrake,
-                                               useReferee, explicitColorSet, explicitIsBlue);
-        auto* ibisFb  = new IbisFeedbackAdaptor(fbAddr, fbPortBase, *feedbackFormat,
-                                               useReferee, explicitColorSet, explicitIsBlue);
-
-        // IbisCommandAdaptor receives vision data to cache robot positions/orientations
-        QObject::connect(&sim, &SimProxy::gotPacket,
-                         ibisCmd, &IbisCommandAdaptor::handleVisionData);
-        // IbisCommandAdaptor sends converted commands to the simulator
-        QObject::connect(ibisCmd, &IbisCommandAdaptor::sendRadioCommands,
-                         &sim, &SimProxy::handleRadioCommands);
-
-        // IbisFeedbackAdaptor receives ground truth positions at 125Hz and emits one feedback packet per loop
-        QObject::connect(&sim, &SimProxy::sendGroundTruth,
-                         ibisFb, &IbisFeedbackAdaptor::handleGroundTruth);
-        // IbisFeedbackAdaptor receives radio responses for velocity and ball detection
-        QObject::connect(&sim, &SimProxy::sendRadioResponses,
-                         ibisFb, &IbisFeedbackAdaptor::handleRobotResponse);
-
+        RefereeTeamDetector* referee = nullptr;
         if (useReferee) {
-            auto* referee = new RefereeTeamDetector(
+            referee = new RefereeTeamDetector(
                 parser.value(ibisFeedbackTeamNameOpt),
                 parser.isSet(localhostConfig),
                 refereePort);
-            QObject::connect(referee, &RefereeTeamDetector::teamDetected,
-                             ibisFb, &IbisFeedbackAdaptor::handleRefereePacket);
-            QObject::connect(referee, &RefereeTeamDetector::teamDetected,
-                             ibisCmd, &IbisCommandAdaptor::handleRefereePacket);
-            referee->moveToThread(&rcv_thread);
         }
 
-        ibisCmd->moveToThread(&rcv_thread);
-        ibisFb->moveToThread(&rcv_thread);
+        // Each pair of adaptors serves one team. The opponent is always the other
+        // colour than the ibis team, also when the Game Controller swaps the colours.
+        const auto addTeam = [&](const char* label, bool isOpponent, int port, quint16 feedbackPortBase) {
+            const bool teamIsBlue = explicitIsBlue != isOpponent;
+            // Without referee detection the ibis team is assumed to be blue, which is also a fixed colour.
+            const bool colorIsFixed = explicitColorSet || !useReferee;
+            auto* ibisCmd = new IbisCommandAdaptor(port, &timer, *robotModel, accSpeedup, accBrake,
+                                                   useReferee, colorIsFixed, teamIsBlue);
+            auto* ibisFb  = new IbisFeedbackAdaptor(fbAddr, feedbackPortBase, *feedbackFormat,
+                                                   useReferee, colorIsFixed, teamIsBlue);
 
-        log(stdout, "ibis: command receiver on UDP port %d, robot model %s\n", cmdPort, robotModelName.c_str());
-        log(stdout, "ibis: feedback sender to %s base port %d synchronized to simulator loop (125 Hz), format %s\n",
-            parser.value(ibisFeedbackAddrOpt).toStdString().c_str(),
-            static_cast<int>(fbPortBase), feedbackFormatName.c_str());
+            // IbisCommandAdaptor receives vision data to cache robot positions/orientations
+            QObject::connect(&sim, &SimProxy::gotPacket,
+                             ibisCmd, &IbisCommandAdaptor::handleVisionData);
+            // IbisCommandAdaptor sends converted commands to the simulator
+            QObject::connect(ibisCmd, &IbisCommandAdaptor::sendRadioCommands,
+                             &sim, &SimProxy::handleRadioCommands);
+
+            // IbisFeedbackAdaptor receives ground truth positions at 125Hz and emits one feedback packet per loop
+            QObject::connect(&sim, &SimProxy::sendGroundTruth,
+                             ibisFb, &IbisFeedbackAdaptor::handleGroundTruth);
+            // IbisFeedbackAdaptor receives radio responses for velocity and ball detection
+            QObject::connect(&sim, &SimProxy::sendRadioResponses,
+                             ibisFb, &IbisFeedbackAdaptor::handleRobotResponse);
+
+            if (referee) {
+                QObject::connect(referee, &RefereeTeamDetector::teamDetected, ibisFb,
+                                 [ibisFb, isOpponent](bool ibisIsBlue) { ibisFb->handleRefereePacket(ibisIsBlue != isOpponent); });
+                QObject::connect(referee, &RefereeTeamDetector::teamDetected, ibisCmd,
+                                 [ibisCmd, isOpponent](bool ibisIsBlue) { ibisCmd->handleRefereePacket(ibisIsBlue != isOpponent); });
+            }
+
+            ibisCmd->moveToThread(&rcv_thread);
+            ibisFb->moveToThread(&rcv_thread);
+
+            log(stdout, "ibis: %s: command receiver on UDP port %d, robot model %s\n", label, port, robotModelName.c_str());
+            log(stdout, "ibis: %s: feedback sender to %s base port %d synchronized to simulator loop (125 Hz), format %s\n",
+                label, parser.value(ibisFeedbackAddrOpt).toStdString().c_str(),
+                static_cast<int>(feedbackPortBase), feedbackFormatName.c_str());
+            return ibisCmd->isBound();
+        };
+        addTeam("team", false, cmdPort, fbPortBase);
+        if (hasIbisOpponent && !addTeam("opponent", true, opponentPort, opponentFeedbackPortBase)) {
+            log(stderr, "ibis: cannot listen for the opponent on UDP port %d\n", static_cast<int>(opponentPort));
+            std::exit(EXIT_FAILURE);
+        }
+
+        if (referee) {
+            referee->moveToThread(&rcv_thread);
+        }
     }
 
     rcv_thread.start();

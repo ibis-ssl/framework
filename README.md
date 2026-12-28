@@ -77,6 +77,20 @@ misreading the mode arguments. See
 [docs/robot-side-position-control.md](docs/robot-side-position-control.md) for
 the packet contract and port assignment.
 
+#### Two ibis teams in one simulator
+
+By default the ibis protocol serves one team. To let two ibis teams play each
+other, give the other team its own ports:
+
+```text
+simulator-cli --ibis-use-referee --ibis-port 12346 \
+    --ibis-opponent-port 13346 --ibis-opponent-feedback-port-base 51100
+```
+
+The opponent always gets the colour the first team does not have, and uses the
+same robot model, limits and feedback format. Both options are required
+together. Each team needs its own `cm4_sim` listening on its feedback ports.
+
 ### Other utilities
 This repo also contains various utilities:
 - `amun-cli` - run an AI script from the command line.
